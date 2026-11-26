@@ -4,8 +4,9 @@ Timing 自有源码的 [MIT](LICENSE) 不替代第三方软件或模型权重的
 
 | 组件 | 固定来源 | 许可说明 |
 | --- | --- | --- |
-| TIFA 运行库 | [openvpi/TIFA](https://github.com/openvpi/TIFA/tree/d246be1cc2e202613213ca60a4e5d35e71a2fb6a)，`d246be1cc2e202613213ca60a4e5d35e71a2fb6a` | [源码 MIT](https://github.com/openvpi/TIFA/blob/d246be1cc2e202613213ca60a4e5d35e71a2fb6a/LICENSE)，2026 Team OpenVPI |
+| TIFA 运行库 | [openvpi/TIFA v1.0.1](https://github.com/openvpi/TIFA/tree/715dd16ca3d2d67bb0c298e4fa068f7df033769c)，`715dd16ca3d2d67bb0c298e4fa068f7df033769c` | [源码 MIT](https://github.com/openvpi/TIFA/blob/715dd16ca3d2d67bb0c298e4fa068f7df033769c/LICENSE)，2026 Team OpenVPI |
 | TIFA-1.0-ST 模型与资源 | [v1.0.0 发布包](https://github.com/openvpi/TIFA/releases/tag/v1.0.0)，下载脚本校验 SHA-256 | 按发布包内模型 / 字典各自条款使用；不从源码 MIT 推断全部资产许可 |
+| VED-2026.10 声音事件检测权重 | [v1.0.1 发布包](https://github.com/openvpi/TIFA/releases/tag/v1.0.1)，下载脚本校验 SHA-256 | 本仓库只提供下载脚本。权重的使用条款以发布方说明为准 |
 | 中文拼音音素表 | 内置 `timing/resources/mandarin_pinyin.txt` 与 `LICENSE-TIFA.txt`，复制自 [openvpi/TIFA](https://github.com/openvpi/TIFA/tree/d246be1cc2e202613213ca60a4e5d35e71a2fb6a)，`d246be1cc2e202613213ca60a4e5d35e71a2fb6a` | MIT（随附 `LICENSE-TIFA.txt`）；用于普通话读音与音素对应 |
 | 日语分词与读音词典 | [NINJAL UniDic CWJ 202512 / UniDic ver.2025.12 常规分析包](https://clrd.ninjal.ac.jp/unidic_archive/2512/unidic-cwj-202512.zip)，下载包约 696 MB，保存到 `models/unidic-cwj-202512/` | NINJAL 归档采用 BSD / GPL / LGPL 多许可；下载器保留归档内许可文件。仓库不包含词典正文，也不能把源码 MIT 当作词典许可。安装不需要 Full 训练材料 |
 | TIFA 日语音素映射 | TIFA-1.0-ST 发布包内 `dictionaries/japanese_dict_full.txt`，随 `models/tifa/` 安装 | 按 TIFA 发布包条款使用；它是假名到音素的映射表，不是 UniDic 分词词典，也不替代上述常规分析包 |

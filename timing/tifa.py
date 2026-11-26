@@ -19,10 +19,20 @@ FOLDER = MODELS / "tifa"
 
 
 def ready():
-    return all((FOLDER / p).is_file() for p in ("model.pt", "config.yaml", "vocabulary.json", "manifest.json",
-                                               "runtime/inference/api.py", "deps/g2pflow/__init__.py",
-                                               "dictionaries/japanese_dict_full.txt", "dictionaries/ds_cmudict-07b.txt",
-                                               "dictionaries/ds-zh-pinyin-lite.txt"))
+    try:
+        manifest = json.loads((FOLDER / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(manifest, dict):
+        return False
+    runtime = manifest.get("runtime_directory", "runtime")
+    detector = manifest.get("voice_event_detector")
+    required = ["model.pt", "config.yaml", "vocabulary.json", f"{runtime}/inference/api.py",
+                "deps/g2pflow/__init__.py", "dictionaries/japanese_dict_full.txt",
+                "dictionaries/ds_cmudict-07b.txt", "dictionaries/ds-zh-pinyin-lite.txt"]
+    if detector:
+        required.extend(f"{detector}/{name}" for name in ("model.pt", "config.yaml", "vocabulary.json"))
+    return all((FOLDER / path).is_file() for path in required)
 
 
 def restore_display(original, labels):
@@ -489,6 +499,8 @@ def align(samples, rate, lines, output_dir, coarse_rows, log=print, *, syllables
     result = {"model":"TIFA-1.0-ST","runtime_revision":manifest["runtime_revision"],"frame_ms":10,
               "seconds":raw["seconds"],"peak_torch_allocated_gib":raw["peak_torch_allocated_gib"],"checks":checks,
               "note":"原生音素边界；10ms 网格不等于10ms准确度。英文音节映射为候选，连续长元音保留不可分组。"}
+    if raw.get("voice_event_detector"):
+        result["voice_event_detector"] = raw["voice_event_detector"]
     if detect_language:
         selected_language = detect_selected_language(raw)
         if selected_language:

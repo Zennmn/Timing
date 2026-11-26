@@ -1,6 +1,7 @@
 """Isolated TIFA process: keep its generic lib/modules imports out of SOFA."""
 import contextlib
 import json
+import os
 import re
 import sys
 import time
@@ -89,7 +90,11 @@ def display_plan(text, choice, kana, overrides, fallback):
     for surface, reading in pieces:
         actual = pronunciation[cursor:cursor+len(reading)]
         cursor += len(reading)
-        groups = [g for w in kana._convert(actual) for g in w.readings[0].paths[0]]
+        try:
+            groups = [g for w in kana._convert(actual) for g in w.readings[0].paths[0]]
+        except KeyError:
+            # A missing script in the local reading only prevents fine display splitting.
+            return fallback
         scripts = [g.script for g in groups]
         expected.extend(scripts)
         if not scripts and plan:
@@ -148,10 +153,54 @@ def chinese_custom_words(source, texts, overrides):
     return result
 
 
+def refine_voice_events(backend, detector, event_tokens, spec, batch, path, spans, texts, selected):
+    """Apply upstream event insertion and project the second pass onto lyric phones."""
+    import torch
+    from inference.module import _insert_voice_events
+
+    events = detector.detect(batch["ved_waveform"], batch["duration"])[0]
+    report = {"detected": events, "aligned": [], "second_pass": False}
+    # The backend trims span output to the selected path's non-padding length.
+    tokens, owners, groups = (tensor[0, :len(spans)] for tensor in path)
+    event_ids = tokens.new_tensor(list(event_tokens.values()))
+    # An explicitly transcribed event already participates in the first pass.
+    if not events or torch.isin(tokens, event_ids).any():
+        return spans, report
+    result = {
+        "tokens": tokens, "words": owners, "groups": groups, "spans": spans,
+        "spectrogram": spec.features[0, :int(spec.mask[0].sum().item())],
+        "texts": texts,
+        "phonemes": [phone for candidate in selected for phone in candidate["phonemes"]],
+        "group_scripts": [script for candidate in selected for script in candidate["scripts"]],
+    }
+    if not _insert_voice_events(result, events, event_tokens, backend.timestep):
+        return spans, report
+    lyric_mask = ~torch.isin(result["tokens"], event_ids)
+    if not torch.equal(result["tokens"][lyric_mask], tokens):
+        raise RuntimeError("TIFA VED changed the lyric phone sequence")
+    second = backend.align(spec, tokens=result["tokens"].unsqueeze(0),
+                           groups=result["groups"].unsqueeze(0), unit="frame", skip_penalty=.5)
+    lyric_spans = second.spans[0, lyric_mask]
+    if ((spans[:, 1] > spans[:, 0]) & (lyric_spans[:, 1] <= lyric_spans[:, 0])).any():
+        report["fallback"] = "collapsed_lyric_phone"
+        return spans, report
+    event_spans = (second.spans[0, ~lyric_mask].float() * backend.timestep).tolist()
+    report["aligned"] = [
+        (name, start, end)
+        for name, (start, end) in zip(
+            (name for name in result["phonemes"] if name in event_tokens), event_spans, strict=True)
+        if end > start
+    ]
+    report["second_pass"] = True
+    return lyric_spans, report
+
+
 def main():
     model_dir, request_path = map(Path, sys.argv[1:3])
     root = Path(__file__).resolve().parent.parent
-    sys.path[:0] = [str(model_dir / "deps"), str(model_dir / "runtime"), str(root)]
+    manifest = json.loads((model_dir / "manifest.json").read_text(encoding="utf-8"))
+    runtime = model_dir / manifest.get("runtime_directory", "runtime")
+    sys.path[:0] = [str(model_dir / "deps"), str(runtime), str(root)]
     import torch
     from inference.api import load_inference_model, load_g2p_config
     from inference.data import AudioTextDataset
@@ -173,6 +222,20 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         backend, vocabulary, config = load_inference_model(model_dir / "model.pt", scope=ConfigurationScope.FA)
     backend = backend.cuda().eval()
+    detector = None
+    event_tokens = {}
+    detector_name = manifest.get("voice_event_detector")
+    if detector_name and os.environ.get("TIMING_TIFA_VED") != "0":
+        from inference.api import load_voice_event_detector
+        from inference.module import VoiceEventInferenceModule
+        from lib.vocabulary import NUM_RESERVED_TOKENS
+        with contextlib.redirect_stdout(sys.stderr):
+            model, events, ved_config = load_voice_event_detector(model_dir / detector_name / "model.pt")
+        detector = VoiceEventInferenceModule(model, events, ved_config.features).cuda().eval()
+        event_tokens = {event: vocabulary.encode(event, None) for event in events}
+        if any(token is None or token < NUM_RESERVED_TOKENS for token in event_tokens.values()):
+            raise ValueError("TIFA 主模型音素表缺少 VED 事件标签")
+        print(f"TIFA 已启用 {detector_name} 两遍对齐", flush=True)
     cfg = yaml.safe_load((model_dir / "config.yaml").read_text(encoding="utf-8"))["inference"]["g2p"]
     from timing.tifa_pronunciation import ensure_apostrophes_registered, APOSTROPHE_PREPROCESSOR_ID
     ensure_apostrophes_registered()
@@ -231,7 +294,8 @@ def main():
     dataset = AudioTextDataset(filemap={r["id"]: Path(r["audio"]) for r in request["clips"]},
                               g2p_config=load_g2p_config(custom), g2p_root=model_dir,
                               vocabulary=vocabulary, audio_sample_rate=backend.sample_rate,
-                              language=languages, oov_handling="raise")
+                              language=languages, oov_handling="raise",
+                              **({"ved_sample_rate": detector.spec_fn.sample_rate} if detector is not None else {}))
     started = time.monotonic()
     torch.cuda.reset_peak_memory_stats()
     results = []
@@ -250,13 +314,21 @@ def main():
             scored = backend.score(spec, paths=batch["paths"], words=batch["words"],
                                    candidates=batch["candidates"], unit="levenshtein")
             tokens, owners, groups = materialize_paths(batch["paths"], batch["words"], batch["groups"], scored.choices)
-            aligned = backend.align(spec, tokens=tokens, groups=groups, unit="second", skip_penalty=.5)
-            spans = aligned.spans[0].cpu().tolist()
             selected = [candidates[choice-1] if choice > 0 else None
                         for candidates, choice in zip(item["lexicon"], scored.choices[0].tolist())]
-            phones = [ph for word in selected if word for ph in word["phonemes"]]
-            if any(word is None or not word["phonemes"] for word in selected):
+            if not selected or any(word is None or not word["phonemes"] for word in selected):
                 raise ValueError("TIFA selected an empty word pronunciation")
+            phones = [phone for word in selected for phone in word["phonemes"]]
+            aligned = backend.align(spec, tokens=tokens, groups=groups, unit="frame", skip_penalty=.5)
+            frame_spans = aligned.spans[0]
+            if len(phones) != len(frame_spans):
+                raise ValueError("TIFA phone count mismatch")
+            voice_events = None
+            if detector is not None:
+                frame_spans, voice_events = refine_voice_events(
+                    backend, detector, event_tokens, spec, batch, (tokens, owners, groups),
+                    frame_spans, item["texts"], selected)
+            spans = (frame_spans.float() * backend.timestep).tolist()
             active_languages = current_clip.get('languages', languages)
             japanese = overrides["ja"] if "ja" in active_languages else {}
             english = overrides["en"] if "en" in active_languages else {}
@@ -283,12 +355,13 @@ def main():
                    "candidates": item["lexicon"], "frame_ms": backend.timestep*1000,
                    "display_plans":plans,
                    "skipped": [i for i, (a,b) in enumerate(spans) if b <= a]}
-            if len(phones) != len(spans):
-                raise ValueError("TIFA phone count mismatch")
+            if voice_events is not None:
+                row["voice_events"] = voice_events
             results.append(row)
             result_path.write_text(json.dumps({"results":results}, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f'TIFA {index+1}/{len(dataset)} {item["identifier"]}', flush=True)
     result_path.write_text(json.dumps({"results":results, "languages":languages, "seconds":time.monotonic()-started,
+                           "voice_event_detector":detector_name if detector is not None else None,
                            "peak_torch_allocated_gib":torch.cuda.max_memory_allocated()/2**30,
                            "pronunciation_overrides":{"ja":overrides["ja"] if "ja" in languages else {},
                                                       "zh":overrides.get('zh', {}) if 'zh' in languages else {},

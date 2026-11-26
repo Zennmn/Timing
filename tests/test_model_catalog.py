@@ -152,10 +152,21 @@ def test_tifa_readiness_rejects_missing_pronunciation_assets(tmp_path, monkeypat
     for name in required:
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text('fixture')
+        target.write_text('{}' if name == 'manifest.json' else 'fixture')
     assert tifa.ready()
     for name in required[-3:]:
         target = tmp_path / name
         target.unlink()
         assert not tifa.ready()
         target.write_text('fixture')
+
+    (tmp_path / 'manifest.json').write_text(
+        '{"runtime_directory":"new-runtime","voice_event_detector":"VED-2026.10"}', encoding='utf-8')
+    assert not tifa.ready()
+    for name in ('new-runtime/inference/api.py', 'VED-2026.10/config.yaml',
+                 'VED-2026.10/vocabulary.json', 'VED-2026.10/model.pt'):
+        assert not tifa.ready()
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('fixture')
+    assert tifa.ready()

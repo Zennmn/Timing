@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -8,6 +9,58 @@ from timing import singing
 from timing import tifa_pronunciation as tp
 
 MODELS = Path(__file__).resolve().parent.parent / "models" / "tifa"
+
+
+@pytest.mark.parametrize("collapse", [False, True])
+def test_ved_refines_only_original_lyric_spans(monkeypatch, collapse):
+    import torch
+    from timing.tifa_worker import refine_voice_events
+
+    detected = [("AP", .02, .04)]
+    detector = SimpleNamespace(detect=lambda wave, duration: [detected])
+    batch = {"ved_waveform": torch.zeros((1, 16)), "duration": torch.tensor([.16])}
+    spec = SimpleNamespace(features=torch.zeros((1, 16, 1)), mask=torch.ones((1, 16), dtype=torch.bool))
+    tokens = torch.tensor([[8, 9, 0]])
+    groups = torch.tensor([[1, 2, 0]])
+    base = torch.tensor([[0, 3], [5, 8]])
+
+    def insert(result, events, event_tokens, timestep):
+        assert events == detected
+        assert result["phonemes"] == ["en/eh", "en/m"]
+        assert result["group_scripts"] == ["e", "m"]
+        assert result["tokens"].tolist() == [8, 9]
+        assert result["words"].tolist() == [1, 1]
+        result.update(tokens=torch.tensor([8, event_tokens["AP"], 9]),
+                      groups=torch.tensor([1, 2, 3]), phonemes=["en/eh", "AP", "en/m"])
+        return True
+
+    def align(spectrogram, *, tokens, groups, unit, skip_penalty):
+        assert tokens.tolist() == [[8, 7, 9]]
+        assert groups.tolist() == [[1, 2, 3]]
+        assert unit == "frame"
+        last_end = 4 if collapse else 9
+        return SimpleNamespace(spans=torch.tensor([[[0, 2], [2, 4], [4, last_end]]]))
+
+    module = ModuleType("inference.module")
+    module._insert_voice_events = insert
+    monkeypatch.setitem(sys.modules, "inference.module", module)
+    spans, report = refine_voice_events(
+        SimpleNamespace(timestep=.01, align=align), detector, {"AP": 7}, spec, batch,
+        (tokens, torch.tensor([[1, 1, 0]]), groups), base, ["em"],
+        [{"phonemes": ["en/eh", "en/m"], "scripts": ["e", "m"]}],
+    )
+    assert report["detected"] == detected
+    if collapse:
+        assert torch.equal(spans, base)
+        assert report["fallback"] == "collapsed_lyric_phone"
+        assert not report["second_pass"]
+        assert not report["aligned"]
+    else:
+        assert spans.tolist() == [[0, 2], [4, 9]]
+        assert report["second_pass"]
+        name, start, end = report["aligned"][0]
+        assert name == "AP"
+        assert (start, end) == pytest.approx((.02, .04))
 
 
 @pytest.fixture(scope="module")
@@ -104,6 +157,8 @@ def test_display_plan_uses_override_reading(g2pflow):
     assert plan == [[{"text": "飲", "group_count": 1, "flags": []},
                      {"text": "む", "group_count": 1, "flags": []}]]
     fallback = tifa_worker.display_plans(["飲む"], [choice], MODELS, None)
+    unavailable = tifa_worker.display_plans(["飲む"], [choice], MODELS, {"飲む": "*ム"})
+    assert unavailable == fallback
     assert fallback == [[{"text": "飲む", "group_count": 2, "flags": ["reading_mapping_indivisible"]}]]
 
 

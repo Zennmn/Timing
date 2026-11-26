@@ -411,8 +411,10 @@ def test_pins_sources_and_hashes_are_unchanged():
     bs = script("download_bs_karaoke")
     separator = script("download_separator")
     assert (tifa.REVISION, tifa.MODEL_SHA) == (
-        "d246be1cc2e202613213ca60a4e5d35e71a2fb6a",
+        "715dd16ca3d2d67bb0c298e4fa068f7df033769c",
         "6da6832cd2cb981aae1ccc2d9330f8f7c085ce7977d1eb13bff63531d038a88b")
+    assert (tifa.VED_MODEL, tifa.VED_SHA) == (
+        "VED-2026.10", "94d64ed411c03e6de15c7eb973051b86ffbd97a61f3d71243cc10f51b6dd2a1b")
     assert sofa.COMMIT == "584d6b9a57927843f85decebf4cbf03b9598125f"
     assert sofa.ASSETS == [
         ("en/tgm_en_v100.ckpt", "https://github.com/spicytigermeat/SOFA-Models/releases/download/v1.0.0_en/tgm_en_v100.ckpt", "6aba5f0ba3461155bf0c20190df85fad580de42409784737573309f6962449ff"),
